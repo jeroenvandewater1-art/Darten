@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dart 301 Auto Score</title>
+<style>
+body { text-align:center; font-family:Arial; background:#111; color:white; }
+video { width:90%; max-width:400px; border-radius:10px; margin-top:20px; }
+#canvas { position:absolute; left:0; top:0; }
+#scoreboard { font-size:20px; margin-top:10px; }
+button { padding:10px 15px; margin:5px; font-size:16px; }
+#playerInput { margin-top:10px; }
+</style>
+</head>
+<body>
+
+<h2>🎯 Dart 301 Auto Score</h2>
+
+<div id="playerInput">
+Spelers (scheid met komma): <input type="text" id="players" placeholder="Bijv: Jan, Piet">
+<button onclick="startGame()">Start 301 Wedstrijd</button>
+</div>
+
+<div style="position:relative; display:inline-block;">
+<video id="video" autoplay playsinline></video>
+<canvas id="canvas"></canvas>
+</div>
+
+<div id="scoreboard">Score: 0</div>
+<button onclick="resetScore()">Reset Game</button>
+<button onclick="startCalibration()">Kalibreer Bord</button>
+<button onclick="undoScore()">Terugdraaien</button>
+
+<script>
+let video = document.getElementById("video");
+let canvas = document.getElementById("canvas");
+let ctx = canvas.getContext("2d");
+
+let previousFrame = null;
+let centerX=0, centerY=0, boardRadius=0, calibrationMode=false;
+
+let players = [];
+let currentPlayer = 0;
+let darts = [];
+let playerScores = [];
+let playerThrows = []; // aantal worpen
+let startScore = 301;
+
+// Start camera
+navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } })
+.then(stream => {
+    video.srcObject = stream;
+    video.play();
+    video.addEventListener('loadedmetadata', () => {
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        setInterval(detectDarts, 300);
+    });
+});
+
+// Start wedstrijd
+function startGame(){
+    let input = document.getElementById("players").value;
+    if(!input){ alert("Vul minimaal één speler in!"); return; }
+    players = input.split(",").map(p=>p.trim());
+    currentPlayer = 0;
+    darts = [];
+    playerScores = players.map(p=>startScore);
+    playerThrows = players.map(p=>0);
+    updateScoreboard();
+}
+
+// Kalibratie
+function startCalibration(){
+    alert("Richt de camera op het bord en tik op het midden van het dartbord");
+    calibrationMode = true;
+}
+
+video.addEventListener("click", function(e){
+    if(calibrationMode){
+        let rect = video.getBoundingClientRect();
+        centerX = e.clientX - rect.left;
+        centerY = e.clientY - rect.top;
+        boardRadius = Math.min(rect.width, rect.height) / 2;
+        calibrationMode = false;
+        alert("Bord gekalibreerd!");
+    }
+});
+
+// Dart detectie
+function detectDarts(){
+    if(centerX===0 || players.length===0) return;
+    
+    ctx.drawImage(video,0,0,canvas.width,canvas.height);
+    let frame = ctx.getImageData(0,0,canvas.width,canvas.height);
+
+    if(previousFrame){
+        let maxDiff=0, dartX=0, dartY=0;
+        for(let y=0;y<canvas.height;y+=4){
+            for(let x=0;x<canvas.width;x+=4){
+                let i=(y*canvas.width+x)*4;
+                let r=frame.data[i], g=frame.data[i+1], b=frame.data[i+2];
+                let pr=previousFrame.data[i], pg=previousFrame.data[i+1], pb=previousFrame.data[i+2];
+                let diff=Math.abs(r-pr)+Math.abs(g-pg)+Math.abs(b-pb);
+                if(diff>maxDiff){ maxDiff=diff; dartX=x; dartY=y; }
+            }
+        }
+
+        if(maxDiff>1000){
+            let dartScore = calculateScore(dartX,dartY);
+            addScore(dartScore);
+        }
+    }
+
+    previousFrame = frame;
+}
+
+// Score berekenen
+function calculateScore(x,y){
+    let dx = x-centerX, dy = y-centerY;
+    let distance = Math.sqrt(dx*dx + dy*dy);
+
+    let bullRadius = boardRadius*0.05;
+    let outerBull = boardRadius*0.1;
+    if(distance<bullRadius) return 50;
+    if(distance<outerBull) return 25;
+
+    let ringMultiplier = 1;
+    if(distance>boardRadius*0.8) ringMultiplier=2;
+    if(distance>boardRadius*0.6 && distance<boardRadius*0.7) ringMultiplier=3;
+
+    let angle=Math.atan2(dy,dx)*180/Math.PI;
+    angle=(angle+360+90)%360;
+
+    let numbers=[20,1,18,4,13,6,10,15,2,17,3,19,7,16,8,11,14,9,12,5];
+    let index=Math.floor(angle/18)%20;
+    let number=numbers[index];
+
+    return number*ringMultiplier;
+}
+
+// Score toevoegen en spelerbeheer
+function addScore(dartScore){
+    // Nieuwe dart
+    darts.push({x:null,y:null,score:dartScore,player:currentPlayer}); // visueel kan later
+    playerScores[currentPlayer]-=dartScore;
+    playerThrows[currentPlayer]++;
+
+    // Check voor bust (onder nul)
+    if(playerScores[currentPlayer]<0){
+        playerScores[currentPlayer]+=dartScore; // terug naar vorige
+        alert(players[currentPlayer]+" heeft een bust!");
+    }
+
+    updateScoreboard();
+
+    // Wissel speler na 3 darts of score==0
+    if(playerThrows[currentPlayer]>=3 || playerScores[currentPlayer]===0){
+        if(playerScores[currentPlayer]===0){
+            alert(players[currentPlayer]+" heeft gewonnen!");
+            resetScore();
+            return;
+        }
+        currentPlayer++;
+        if(currentPlayer>=players.length){
+            currentPlayer=0;
+            darts = [];
+            playerThrows = players.map(p=>0);
+        }
+    }
+}
+
+// Scorebord updaten
+function updateScoreboard(){
+    let text = "Beurt: "+players[currentPlayer]+" | Score: "+playerScores[currentPlayer]+" | Gemiddelde: "+(calculateAverage(currentPlayer)).toFixed(2);
+    document.getElementById("scoreboard").innerText=text;
+}
+
+// Gemiddelde berekenen
+function calculateAverage(playerIndex){
+    let total = darts.filter(d=>d.player===playerIndex).reduce((a,b)=>a+b.score,0);
+    let throwsCount = darts.filter(d=>d.player===playerIndex).length;
+    if(throwsCount===0) return 0;
+    return total/throwsCount;
+}
+
+// Terugdraaien laatste score
+function undoScore(){
+    if(darts.length===0) return;
+    let last = darts.pop();
+    playerScores[last.player]+=last.score;
+    if(last.player===currentPlayer && playerThrows[currentPlayer]>0){
+        playerThrows[currentPlayer]--;
+    }
+    updateScoreboard();
+}
+
+// Reset
+function resetScore(){
+    score=0; darts=[]; players=[]; playerScores=[]; playerThrows=[]; currentPlayer=0;
+    document.getElementById("scoreboard").innerText="Score: 0";
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+}
+
+</script>
+</body>
+</html>
